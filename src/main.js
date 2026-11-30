@@ -27,11 +27,39 @@ const SOURCES = [
   { key: 'top-long', label: 'My top tracks · all time', load: () => spotify.getTopTracks('long_term') },
   { key: 'liked', label: 'Liked songs', load: () => spotify.getSavedTracks() },
 ];
-// The only Deezer sources offered: the overall chart (/chart/0/tracks) and hand-picked public playlists.
-const DEEZER_SOURCES = [
-  ['dz-chart:0', 'Top 200 · Worldwide'],
-  ['dz-playlist:15882196161', 'Rap'],
+// Deezer genre ids for /chart/{id}/tracks (from api.deezer.com/genre); 0 is the overall chart.
+const DEEZER_CHARTS = [
+  [0, 'Top 200 · Worldwide'],
+  [132, 'Pop'],
+  [116, 'Rap / Hip-Hop'],
+  [165, 'R&B'],
+  [169, 'Soul & Funk'],
+  [152, 'Rock'],
+  [85, 'Alternative'],
+  [464, 'Metal'],
+  [113, 'Dance'],
+  [106, 'Electro'],
+  [197, 'Latin'],
+  [122, 'Reggaeton'],
+  [67, 'Salsa'],
+  [71, 'Cumbia'],
+  [65, 'Traditional Mexicano'],
+  [75, 'Brazilian'],
+  [84, 'Country'],
+  [466, 'Folk'],
+  [153, 'Blues'],
+  [144, 'Reggae'],
+  [129, 'Jazz'],
+  [98, 'Classical'],
+  [2, 'African'],
+  [16, 'Asian & K-Pop'],
+  [81, 'Indian'],
+  [186, 'Christian'],
+  [173, 'Films & Games'],
+  [95, 'Kids'],
 ];
+// Hand-picked public Deezer playlists, always offered.
+const DEEZER_PICKS = [['15882196161', 'Rap']];
 const ROUND_OPTIONS = [5, 10, 15, 20];
 // Picking one of these eras re-themes the app (palettes live in style.css).
 const ERA_THEMES = {
@@ -74,8 +102,8 @@ function loadSettings() {
     const { era, ...saved } = JSON.parse(localStorage.getItem(SETTINGS_KEY)) ?? {};
     // Older versions stored a single `era` string.
     if (era && !saved.eras) saved.eras = era === 'any' ? [] : [era];
-    // Deezer charts and playlists that are no longer offered fall back to the worldwide chart.
-    if (saved.source?.startsWith('dz-') && !DEEZER_SOURCES.some(([k]) => k === saved.source)) saved.source = 'dz-chart:0';
+    // Deezer charts that are no longer offered fall back to the worldwide chart.
+    if (saved.source?.startsWith('dz-chart:') && !DEEZER_CHARTS.some(([g]) => `dz-chart:${g}` === saved.source)) saved.source = 'dz-chart:0';
     return { ...DEFAULT_SETTINGS, ...saved };
   } catch {
     return { ...DEFAULT_SETTINGS };
@@ -98,6 +126,7 @@ const app = {
   profile: null,
   guest: false, // playing from Deezer only, without a Spotify account
   playlists: [],
+  deezerPlaylists: [], // Deezer's current editorial playlists
   poolCache: new Map(),
   pool: [],
   poolLoading: false,
@@ -127,7 +156,11 @@ const decade = (year) => (year ? `${Math.floor(year / 10) * 10}s` : null);
 function sourceLabel(key) {
   const [kind, id] = key.split(':');
   if (kind === 'playlist') return app.playlists.find((p) => p.id === id)?.name ?? 'Playlist';
-  if (kind.startsWith('dz-')) return `Deezer · ${DEEZER_SOURCES.find(([k]) => k === key)?.[1] ?? 'Top'}`;
+  if (kind === 'dz-chart') return `Deezer chart · ${DEEZER_CHARTS.find(([g]) => String(g) === id)?.[1] ?? 'Top'}`;
+  if (kind === 'dz-playlist') {
+    const name = DEEZER_PICKS.find(([p]) => p === id)?.[1] ?? app.deezerPlaylists.find((p) => String(p.id) === id)?.name;
+    return name ? `Deezer · ${name}` : 'Deezer playlist';
+  }
   return SOURCES.find((s) => s.key === key)?.label ?? key;
 }
 
@@ -547,7 +580,20 @@ function renderSetupLeft() {
     <div class="stack">
       <select class="text-input${deezerKey ? ' active' : ''}" id="deezer-select" aria-label="Use a Deezer chart or playlist">
         <option value="">Pick a chart or playlist…</option>
-        ${DEEZER_SOURCES.map(([key, name]) => option(key, name)).join('')}
+        <optgroup label="Charts by genre · updated daily">
+          ${DEEZER_CHARTS.map(([id, name]) => option(`dz-chart:${id}`, name)).join('')}
+        </optgroup>
+        <optgroup label="Hand-picked playlists">
+          ${DEEZER_PICKS.map(([id, name]) => option(`dz-playlist:${id}`, name)).join('')}
+        </optgroup>
+        ${
+          app.deezerPlaylists.length
+            ? `<optgroup label="Deezer editorial playlists">${app.deezerPlaylists
+                .filter((p) => !DEEZER_PICKS.some(([id]) => id === String(p.id)))
+                .map((p) => option(`dz-playlist:${p.id}`, p.name))
+                .join('')}</optgroup>`
+            : ''
+        }
       </select>
     </div>`;
 }
@@ -954,7 +1000,12 @@ async function enterSpotify() {
   app.screen = 'setup';
   render();
   loadPool();
-  app.playlists = await spotify.getPlaylists().catch(() => []);
+  const [playlists, deezerPlaylists] = await Promise.all([
+    spotify.getPlaylists().catch(() => []),
+    deezer.getEditorialPlaylists().catch(() => []),
+  ]);
+  app.playlists = playlists;
+  app.deezerPlaylists = deezerPlaylists;
   if (app.screen === 'setup') render();
 }
 
@@ -967,6 +1018,8 @@ async function enterGuest() {
   app.screen = 'setup';
   render();
   loadPool();
+  app.deezerPlaylists = await deezer.getEditorialPlaylists().catch(() => []);
+  if (app.screen === 'setup') render();
 }
 
 // Spotify only accepts loopback redirect URIs written as 127.0.0.1, not localhost.
